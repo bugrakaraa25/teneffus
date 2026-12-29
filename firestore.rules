@@ -1,0 +1,56 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /oyuncular/{uid} {
+
+      function yeni() { return request.resource.data; }
+      function eski() { return resource.data; }
+
+      // Yeni üye sıfır puanla başlar
+      function ilkKayit() {
+        return yeni().keys().hasOnly(['ad', 'toplam', 'aktif', 'oyun'])
+          && yeni().ad is string && yeni().ad.size() >= 3 && yeni().ad.size() <= 16
+          && yeni().toplam == 0 && yeni().aktif == '' && yeni().oyun.size() == 0;
+      }
+
+      // Sadece oynanan oyunun kaydı değişebilir
+      function tekOyun(g) {
+        return g in ['isim', 'kelime', 'bilgi', 'adam', 'hafiza']
+          && yeni().ad == eski().ad
+          && yeni().keys().hasOnly(['ad', 'toplam', 'aktif', 'oyun'])
+          && yeni().oyun.diff(eski().oyun).affectedKeys().hasOnly([g])
+          && yeni().oyun[g].keys().hasOnly(['son', 'bitti', 'puan', 'en', 'adet']);
+      }
+
+      // Oyuna başlama: son başlamanın üstünden 6 saat geçmiş olmalı
+      function basla(g) {
+        let y = yeni().oyun[g];
+        let e = eski().oyun.get(g, {'puan': 0, 'en': 0, 'adet': 0});
+        return yeni().toplam == eski().toplam
+          && y.son == request.time && y.bitti == false
+          && y.puan == e.puan && y.en == e.en && y.adet == e.adet
+          && (!(g in eski().oyun)
+              || request.time >= eski().oyun[g].son + duration.value(6, 'h'));
+      }
+
+      // Puan yazma: başlanan oyun için bir kez, en fazla 100 puan
+      function bitir(g) {
+        let y = yeni().oyun[g];
+        let e = eski().oyun[g];
+        let p = yeni().toplam - eski().toplam;
+        return p is int && p >= 0 && p <= 100
+          && e.bitti == false && y.bitti == true && y.son == e.son
+          && request.time <= e.son + duration.value(1, 'h')
+          && y.puan == e.puan + p && y.adet == e.adet + 1
+          && (y.en == e.en || y.en == p) && y.en >= e.en && y.en >= p;
+      }
+
+      allow read: if request.auth != null;
+      allow create: if request.auth != null && request.auth.uid == uid && ilkKayit();
+      allow update: if request.auth != null && request.auth.uid == uid
+        && tekOyun(yeni().aktif)
+        && (basla(yeni().aktif) || bitir(yeni().aktif));
+      allow delete: if false;
+    }
+  }
+}
